@@ -3,7 +3,7 @@
 import { useEffect } from 'react';
 import { useStore } from '@/lib/store';
 import { canNotify, sendNotification } from '@/lib/notify';
-import { applyDailyReset, today } from '@/lib/engine';
+import { applyDailyReset, applyAguaReset, checkHallUnlocks, spawnAutoEvents, today } from '@/lib/engine';
 
 export default function Notifier() {
   const settings = useStore((s) => s.settings);
@@ -18,8 +18,37 @@ export default function Notifier() {
       if (res.changed) {
         s.setPlayer(res.player);
         s.setMissions(res.missions);
+        // Missões únicas concluídas vão para o histórico (Configurações).
+        if (res.history.length > 0) s.setMissionHistory([...s.missionHistory, ...res.history]);
+        // Virada do dia também arquiva/zera a água e reabre o checklist de foco.
+        s.setAgua(applyAguaReset(s.agua, s.lastDailyReset));
+        s.setDeepwork({ ...s.deepwork, checklist: (s.deepwork.checklist || []).map(() => false) });
         s.setLastDailyReset(today());
       }
+
+      // Troféus/títulos com requisito automático surgem sozinhos no Hall.
+      const aguaDias = Object.values(s.agua.historico || {}).filter((h) => h.completou).length;
+      const livrosLidos = (s.estudos.biblioteca || []).filter((l) => l.status === 'lido').length
+        + (s.cerebro.livros || []).filter((l) => l.status === 'lido').length;
+      const hu = checkHallUnlocks(s.player, s.hall, { aguaDias, livrosLidos });
+      if (hu.changed) {
+        s.setHall(hu.hall);
+        hu.novos.forEach((n) => sendNotification('🏛️ Hall da Glória', `"${n}" desbloqueado — resgate sua recompensa!`));
+      }
+
+      // Eventos automáticos: sazonais (datas fixas) + aleatórios (sorteio diário).
+      const ev = spawnAutoEvents(s.eventos);
+      if (ev.changed) {
+        s.setEventos(ev.eventos);
+        ev.novos.forEach((n) => sendNotification('🎉 Novo evento!', `"${n}" começou — veja em Eventos!`));
+      }
+
+      // Bosses no automático (renasce recorrentes, penaliza prazos vencidos e
+      // derrota os que cumpriram o requisito nas abas). A animação em tela é
+      // disparada pela própria ação (via bossQueue → Celebration).
+      const r = useStore.getState().runBossChecks();
+      r.penalized.forEach((n) => sendNotification('☠️ Boss não derrotado', `"${n}" venceu o prazo — você tomou a penalidade.`));
+      r.defeated.forEach((d) => sendNotification('⚔️ Boss derrotado!', `Você venceu "${d.nome}"! 🪙 +${d.coins} · ⭐ +${d.xp} XP${d.recompensa ? ` · 🎁 ${d.recompensa}` : ''}`));
     };
     check();
     const id = setInterval(check, 60000);

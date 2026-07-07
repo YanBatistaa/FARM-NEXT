@@ -2,7 +2,9 @@
 
 import { useState } from 'react';
 import { useStore } from '@/lib/store';
-import { uid, today, addCoins } from '@/lib/engine';
+import { uid, today, addCoins, applyItemEffect } from '@/lib/engine';
+import { play } from '@/lib/sound';
+import { REWARD_ITEMS } from '@/lib/constants';
 
 export default function EventosPage() {
   const eventos = useStore((s) => s.eventos);
@@ -15,10 +17,13 @@ export default function EventosPage() {
   const [inicio, setInicio] = useState(today());
   const [fim, setFim] = useState('');
   const [recompensa, setRecompensa] = useState('');
+  const [itemId, setItemId] = useState('custom');
   const [coins, setCoins] = useState('20');
+  const [msg, setMsg] = useState('');
 
   const t = today();
-  const inp = 'w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm outline-none focus:border-violet-500';
+  const flash = (m: string) => { setMsg(m); setTimeout(() => setMsg(''), 3500); };
+  const inp = 'w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm outline-none focus:border-indigo-500';
 
   const statusOf = (e: { inicio: string; fim: string; resgatado: boolean }) => {
     if (e.resgatado) return 'concluido';
@@ -28,18 +33,46 @@ export default function EventosPage() {
 
   const addEvento = () => {
     if (!nome.trim()) return;
-    setEventos({ ...eventos, eventos: [...eventos.eventos, { id: uid(), nome: nome.trim(), descricao: desc.trim(), inicio, fim, recompensa: recompensa.trim() || 'Recompensa', recompensaCoins: parseInt(coins) || 0, status: 'ativo', resgatado: false }] });
-    setNome(''); setDesc(''); setFim(''); setRecompensa(''); setOpen(false);
+    const item = REWARD_ITEMS.find((r) => r.id === itemId);
+    setEventos({ ...eventos, eventos: [...eventos.eventos, {
+      id: uid(), nome: nome.trim(), descricao: desc.trim(), inicio, fim,
+      recompensa: item ? item.nome : (recompensa.trim() || 'Recompensa'),
+      recompensaCoins: parseInt(coins) || 0,
+      recompensaEfeito: item?.efeito,
+      recompensaIcon: item?.icon,
+      status: 'ativo', resgatado: false,
+    }] });
+    setNome(''); setDesc(''); setFim(''); setRecompensa(''); setItemId('custom'); setOpen(false);
   };
 
   const resgatar = (id: string) => {
     const ev = eventos.eventos.find((e) => e.id === id);
     if (!ev || ev.resgatado) return;
-    const novoInv = [...eventos.inventario, { id: uid(), nome: ev.recompensa, icon: '🎁', origem: ev.nome, usado: false }];
+    play('fanfare');
+    const novoInv = [...eventos.inventario, { id: uid(), nome: ev.recompensa, icon: ev.recompensaIcon || '🎁', origem: ev.nome, usado: false, efeito: ev.recompensaEfeito }];
     setEventos({ ...eventos, eventos: eventos.eventos.map((e) => e.id === id ? { ...e, resgatado: true, status: 'concluido' as const } : e), inventario: novoInv });
     if (ev.recompensaCoins > 0) setPlayer(addCoins(player, ev.recompensaCoins));
+    flash(`🎁 "${ev.recompensa}" foi para o inventário!`);
   };
-  const usarItem = (id: string) => setEventos({ ...eventos, inventario: eventos.inventario.map((i) => i.id === id ? { ...i, usado: true } : i) });
+
+  const usarItem = (id: string) => {
+    const it = eventos.inventario.find((i) => i.id === id);
+    if (!it || it.usado) return;
+    play('ding');
+    // Skip de 1 Tarefa: conclui a 1ª missão pendente de graça (com toda a recompensa).
+    if (it.efeito === 'skip_tarefa') {
+      const pend = useStore.getState().missions.find((m) => !m.done);
+      if (!pend) { flash('⏭️ Nenhuma missão pendente para pular agora.'); return; }
+      const r = useStore.getState().concludeMission(pend.id);
+      setEventos({ ...eventos, inventario: eventos.inventario.map((i) => i.id === id ? { ...i, usado: true } : i) });
+      flash(`⏭️ "${r.title}" concluída de graça! +${r.xp || 0} XP${r.coins ? ` · +${r.coins} 🪙` : ''}`);
+      return;
+    }
+    const res = applyItemEffect(player, it.efeito);
+    setPlayer(res.player);
+    setEventos({ ...eventos, inventario: eventos.inventario.map((i) => i.id === id ? { ...i, usado: true } : i) });
+    flash(res.msg);
+  };
   const delEvento = (id: string) => setEventos({ ...eventos, eventos: eventos.eventos.filter((e) => e.id !== id) });
 
   const daysTo = (d: string) => d ? Math.ceil((new Date(d).getTime() - new Date(t).getTime()) / 86400000) : null;
@@ -56,8 +89,10 @@ export default function EventosPage() {
     <div className="max-w-3xl">
       <div className="flex justify-between items-center mb-4">
         <div><h1 className="text-xl font-black">🎉 Eventos</h1><p className="text-sm text-zinc-500">Desafios por tempo limitado e seu inventário.</p></div>
-        <button onClick={() => setOpen(!open)} className="px-3 py-1.5 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-semibold">{open ? 'Fechar' : '+ Novo evento'}</button>
+        <button onClick={() => setOpen(!open)} className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-semibold">{open ? 'Fechar' : '+ Novo evento'}</button>
       </div>
+
+      {msg && <div className="mb-4 p-2 rounded-lg bg-indigo-950/50 border border-indigo-800/50 text-sm text-indigo-200 text-center">{msg}</div>}
 
       {avisos.length > 0 && (
         <div className="mb-4 p-3 rounded-xl bg-amber-950/40 border border-amber-800/50 space-y-1">
@@ -73,11 +108,17 @@ export default function EventosPage() {
             <div><label className="text-xs text-zinc-500">Início</label><input className={inp} type="date" value={inicio} onChange={(e) => setInicio(e.target.value)} /></div>
             <div><label className="text-xs text-zinc-500">Fim</label><input className={inp} type="date" value={fim} onChange={(e) => setFim(e.target.value)} /></div>
           </div>
+          <select className={inp} value={itemId} onChange={(e) => setItemId(e.target.value)}>
+            <option value="custom">🎁 Recompensa personalizada (só texto)</option>
+            {REWARD_ITEMS.map((r) => <option key={r.id} value={r.id}>{r.icon} {r.nome} — {r.desc}</option>)}
+          </select>
           <div className="grid grid-cols-2 gap-2">
-            <input className={inp} placeholder="Recompensa (ex: Skin rara)" value={recompensa} onChange={(e) => setRecompensa(e.target.value)} />
-            <input className={inp} type="number" placeholder="Moedas" value={coins} onChange={(e) => setCoins(e.target.value)} />
+            {itemId === 'custom'
+              ? <input className={inp} placeholder="Recompensa (ex: Skin rara)" value={recompensa} onChange={(e) => setRecompensa(e.target.value)} />
+              : <div className="text-[11px] text-emerald-400 flex items-center px-1">✓ Item funcional — usar no inventário aplica o efeito.</div>}
+            <input className={inp} type="number" placeholder="Moedas extras" value={coins} onChange={(e) => setCoins(e.target.value)} />
           </div>
-          <button onClick={addEvento} className="w-full py-2 bg-violet-600 hover:bg-violet-500 rounded-lg text-sm font-semibold">Criar evento</button>
+          <button onClick={addEvento} className="w-full py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-semibold">Criar evento</button>
         </div>
       )}
 
@@ -113,7 +154,7 @@ export default function EventosPage() {
             <div className="text-xs font-semibold mt-1 truncate">{i.nome}</div>
             <div className="text-[10px] text-zinc-600">de {i.origem}</div>
             {i.usado ? <span className="text-[10px] text-zinc-500">usado</span>
-              : <button onClick={() => usarItem(i.id)} className="mt-1 text-[11px] text-violet-400 hover:text-violet-300">Usar</button>}
+              : <button onClick={() => usarItem(i.id)} className="mt-1 text-[11px] text-indigo-400 hover:text-indigo-300">Usar</button>}
           </div>
         ))}
       </div>
